@@ -1,0 +1,19 @@
+{
+  "name": "bluecollar-hub",
+  "version": "0.0.1",
+  "private": true,
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "api:dev": "cd apps/api && npm run start:dev",
+    "api:build": "cd apps/api && npm run build",
+    "db:generate": "cd packages/db && npm run db:generate",
+    "db:push": "cd packages/db && npm run db:push",
+    "db:migrate": "cd packages/db && npm run db:migrate",
+    "db:studio": "cd packages/db && npm run db:studio",
+    "db:seed": "cd packages/db && npm run db:seed",
+    "install:all": "npm install && cd apps/api && npm install && cd ../../packages/db && npm install"
+  },
+  "devDependencies": {
+    "typescript": "^5.3.3"
+  }
+}

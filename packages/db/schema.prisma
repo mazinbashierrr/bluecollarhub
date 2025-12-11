@@ -1,0 +1,531 @@
+// This is your Prisma schema file
+// Defines the database structure with 20 tables
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "./generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// IDENTITY & USER MANAGEMENT
+// ============================================================================
+
+enum UserRole {
+  CUSTOMER
+  COMPANY
+  WORKER
+  ADMIN
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  role         UserRole
+  phone        String?
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  // Relations - Each user has one profile based on their role
+  customerProfile       CustomerProfile?
+  companyProfile        CompanyProfile?
+  workerProfile         WorkerProfile?
+  verificationDocuments VerificationDocument[]
+
+  @@index([email])
+  @@index([role])
+}
+
+model CustomerProfile {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  defaultAddress String?
+  city           String?
+  country        String?
+  lat            Float?   // Latitude for location
+  lng            Float?   // Longitude for location
+  
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relations - Customer can create job requests and bookings
+  jobRequests    JobRequest[]
+  bookings       Booking[]
+  reviews        Review[]
+
+  @@index([userId])
+  @@index([lat, lng])
+}
+
+model CompanyProfile {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  companyName     String
+  legalName       String?
+  taxId           String?
+  phone           String?
+  city            String?
+  country         String?
+  lat             Float?
+  lng             Float?
+  serviceRadius   Float?   @default(50) // How far company can travel (km)
+  
+  isVerified      Boolean  @default(false)
+  stripeAccountId String?  @unique
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations - Company provides services and hires workers
+  services        Service[]
+  quotes          Quote[]
+  bookings        Booking[]
+  receivedReviews Review[]
+  jobPositions    JobPosition[]
+  hireRequests    HireRequest[]
+  workerReviews   WorkerReview[]
+
+  @@index([userId])
+  @@index([lat, lng])
+  @@index([isVerified])
+}
+
+model WorkerProfile {
+  id                String   @id @default(cuid())
+  userId            String   @unique
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  tradePrimaryId    String
+  tradePrimary      ServiceCategory @relation("WorkerPrimaryTrade", fields: [tradePrimaryId], references: [id])
+  tradeSecondaryId  String?
+  tradeSecondary    ServiceCategory? @relation("WorkerSecondaryTrade", fields: [tradeSecondaryId], references: [id])
+  
+  yearsExperience   Int?
+  bio               String?
+  hourlyRateMin     Float?
+  hourlyRateMax     Float?
+  
+  city              String?
+  country           String?
+  lat               Float?
+  lng               Float?
+  
+  isOpenToWork      Boolean  @default(true)
+  isVerified        Boolean  @default(false)
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  // Relations - Worker has skills, experience, and can apply to jobs
+  skills            WorkerSkill[]
+  experience        WorkerExperience[]
+  portfolio         WorkerPortfolioImage[]
+  reviews           WorkerReview[]
+  jobApplications   JobApplication[]
+  hireRequests      HireRequest[]
+
+  @@index([userId])
+  @@index([tradePrimaryId])
+  @@index([lat, lng])
+  @@index([isOpenToWork])
+  @@index([isVerified])
+}
+
+// ============================================================================
+// SERVICE CATEGORIES
+// ============================================================================
+
+model ServiceCategory {
+  id          String    @id @default(cuid())
+  name        String    @unique
+  slug        String    @unique
+  description String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relations - Categories used by services, jobs, and workers
+  services         Service[]
+  jobRequests      JobRequest[]
+  jobPositions     JobPosition[]
+  primaryWorkers   WorkerProfile[] @relation("WorkerPrimaryTrade")
+  secondaryWorkers WorkerProfile[] @relation("WorkerSecondaryTrade")
+
+  @@index([slug])
+}
+
+model Service {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     CompanyProfile @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  categoryId  String
+  category    ServiceCategory @relation(fields: [categoryId], references: [id])
+  
+  title       String
+  description String?
+  basePrice   Float?
+  isActive    Boolean  @default(true)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([companyId])
+  @@index([categoryId])
+  @@index([isActive])
+}
+
+// ============================================================================
+// CUSTOMER → COMPANY FLOW (SERVICE MARKETPLACE)
+// ============================================================================
+
+enum JobRequestStatus {
+  OPEN
+  QUOTED
+  ACCEPTED
+  CANCELLED
+}
+
+model JobRequest {
+  id            String   @id @default(cuid())
+  customerId    String
+  customer      CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  categoryId    String
+  category      ServiceCategory @relation(fields: [categoryId], references: [id])
+  
+  description   String
+  address       String
+  lat           Float
+  lng           Float
+  requestedDate DateTime?
+  
+  status        JobRequestStatus @default(OPEN)
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations - Job request can have quotes and bookings
+  quotes        Quote[]
+  bookings      Booking[]
+
+  @@index([customerId])
+  @@index([categoryId])
+  @@index([status])
+  @@index([lat, lng])
+  @@index([createdAt])
+}
+
+enum QuoteStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  EXPIRED
+}
+
+model Quote {
+  id            String   @id @default(cuid())
+  jobRequestId  String
+  jobRequest    JobRequest @relation(fields: [jobRequestId], references: [id], onDelete: Cascade)
+  companyId     String
+  company       CompanyProfile @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  
+  amount        Float
+  message       String?
+  status        QuoteStatus @default(PENDING)
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  bookings      Booking[]
+
+  @@index([jobRequestId])
+  @@index([companyId])
+  @@index([status])
+}
+
+enum BookingStatus {
+  PENDING_PAYMENT
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+model Booking {
+  id             String   @id @default(cuid())
+  jobRequestId   String
+  jobRequest     JobRequest @relation(fields: [jobRequestId], references: [id], onDelete: Cascade)
+  companyId      String
+  company        CompanyProfile @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customerId     String
+  customer       CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  quoteId        String?
+  quote          Quote? @relation(fields: [quoteId], references: [id])
+  
+  scheduledStart DateTime?
+  scheduledEnd   DateTime?
+  status         BookingStatus @default(PENDING_PAYMENT)
+  finalPrice     Float
+  
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relations
+  payment        Payment?
+  review         Review?
+
+  @@index([jobRequestId])
+  @@index([companyId])
+  @@index([customerId])
+  @@index([status])
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+model Payment {
+  id                    String   @id @default(cuid())
+  bookingId             String   @unique
+  booking               Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  
+  stripePaymentIntentId String?  @unique
+  stripeChargeId        String?
+  status                PaymentStatus @default(PENDING)
+  
+  amount                Float
+  platformFee           Float
+  payoutAmount          Float
+  
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@index([bookingId])
+  @@index([status])
+  @@index([stripePaymentIntentId])
+}
+
+model Review {
+  id         String   @id @default(cuid())
+  bookingId  String   @unique
+  booking    Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  customerId String
+  customer   CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  companyId  String
+  company    CompanyProfile @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  
+  rating     Int      // 1-5 stars
+  comment    String?
+  
+  createdAt  DateTime @default(now())
+
+  @@index([bookingId])
+  @@index([customerId])
+  @@index([companyId])
+}
+
+// ============================================================================
+// COMPANY → WORKER FLOW (TALENT MARKETPLACE)
+// ============================================================================
+
+model WorkerSkill {
+  id          String   @id @default(cuid())
+  workerId    String
+  worker      WorkerProfile @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  
+  name        String
+  proficiency String?  // e.g., "Beginner", "Intermediate", "Expert"
+  
+  createdAt   DateTime @default(now())
+
+  @@index([workerId])
+}
+
+model WorkerExperience {
+  id          String   @id @default(cuid())
+  workerId    String
+  worker      WorkerProfile @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  
+  companyName String
+  roleTitle   String
+  startDate   DateTime
+  endDate     DateTime?
+  description String?
+  
+  createdAt   DateTime @default(now())
+
+  @@index([workerId])
+}
+
+model WorkerPortfolioImage {
+  id        String   @id @default(cuid())
+  workerId  String
+  worker    WorkerProfile @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  
+  imageUrl  String
+  caption   String?
+  
+  createdAt DateTime @default(now())
+
+  @@index([workerId])
+}
+
+model WorkerReview {
+  id         String   @id @default(cuid())
+  workerId   String
+  worker     WorkerProfile @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  companyId  String
+  company    CompanyProfile @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  bookingId  String?  // Optional link to a booking
+  
+  rating     Int      // 1-5 stars
+  comment    String?
+  
+  createdAt  DateTime @default(now())
+
+  @@index([workerId])
+  @@index([companyId])
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  TEMPORARY
+}
+
+model JobPosition {
+  id             String   @id @default(cuid())
+  companyId      String
+  company        CompanyProfile @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  tradeId        String
+  trade          ServiceCategory @relation(fields: [tradeId], references: [id])
+  
+  title          String
+  description    String
+  city           String?
+  lat            Float?
+  lng            Float?
+  
+  employmentType EmploymentType
+  payRangeMin    Float?
+  payRangeMax    Float?
+  
+  isActive       Boolean  @default(true)
+  
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relations
+  applications   JobApplication[]
+  hireRequests   HireRequest[]
+
+  @@index([companyId])
+  @@index([tradeId])
+  @@index([isActive])
+  @@index([lat, lng])
+}
+
+enum ApplicationStatus {
+  PENDING
+  REVIEWED
+  ACCEPTED
+  REJECTED
+}
+
+model JobApplication {
+  id        String   @id @default(cuid())
+  jobId     String
+  job       JobPosition @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  workerId  String
+  worker    WorkerProfile @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  
+  status    ApplicationStatus @default(PENDING)
+  message   String?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([jobId, workerId])
+  @@index([jobId])
+  @@index([workerId])
+  @@index([status])
+}
+
+enum HireRequestStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  EXPIRED
+}
+
+model HireRequest {
+  id        String   @id @default(cuid())
+  workerId  String
+  worker    WorkerProfile @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  companyId String
+  company   CompanyProfile @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  jobId     String?
+  job       JobPosition? @relation(fields: [jobId], references: [id])
+  
+  status    HireRequestStatus @default(PENDING)
+  message   String?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([workerId])
+  @@index([companyId])
+  @@index([jobId])
+  @@index([status])
+}
+
+// ============================================================================
+// VERIFICATION
+// ============================================================================
+
+enum DocumentType {
+  BUSINESS_LICENSE
+  LIABILITY_INSURANCE
+  WORKERS_COMP_INSURANCE
+  TRADE_LICENSE
+  CERTIFICATION
+  ID_VERIFICATION
+  OTHER
+}
+
+enum DocumentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model VerificationDocument {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  type       DocumentType
+  fileUrl    String
+  status     DocumentStatus @default(PENDING)
+  adminNotes String?
+  
+  createdAt  DateTime @default(now())
+  reviewedAt DateTime?
+
+  @@index([userId])
+  @@index([status])
+}
